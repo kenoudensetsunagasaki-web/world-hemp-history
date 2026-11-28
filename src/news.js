@@ -49,8 +49,17 @@ export function clip(text, max) {
   return t.slice(0, max - 1).replace(/\s+\S*$/, '') + '…';
 }
 
-async function translateText(fetchImpl, text, lang, email) {
+// Cloudflare Workers AI(env.AI)があればそれを使う。MyMemoryはCloudflare上から403になるため予備扱い。
+const AI_MODEL = '@cf/meta/m2m100-1.2b';
+
+async function translateText(fetchImpl, text, lang, email, ai) {
   if (!text) return '';
+  if (ai) {
+    const r = await ai.run(AI_MODEL, { text, source_lang: 'en', target_lang: lang });
+    const out = r && r.translated_text ? String(r.translated_text) : '';
+    if (!out) throw new Error('WorkersAI empty result');
+    return out;
+  }
   const params = new URLSearchParams({ q: text, langpair: `en|${lang}` });
   if (email) params.set('de', email);
   const res = await fetchImpl(`${MYMEMORY_ENDPOINT}?${params.toString()}`);
@@ -65,14 +74,14 @@ async function translateText(fetchImpl, text, lang, email) {
 }
 
 // 1記事 = 4言語 × 2リクエスト(タイトル・概要)= 8サブリクエスト。失敗した言語は英語原文で埋める。
-export async function translateArticle(fetchImpl, article, email, errors = []) {
+export async function translateArticle(fetchImpl, article, email, errors = [], ai = null) {
   const i18n = { en: { title: article.title, description: article.description || '' } };
   const desc = clip(article.description, 450);
   for (const lang of TARGET_LANGS) {
     try {
       const [title, description] = await Promise.all([
-        translateText(fetchImpl, clip(article.title, 300), lang, email),
-        translateText(fetchImpl, desc, lang, email),
+        translateText(fetchImpl, clip(article.title, 300), lang, email, ai),
+        translateText(fetchImpl, desc, lang, email, ai),
       ]);
       i18n[lang] = { title: title || article.title, description: description || article.description || '' };
     } catch (e) {
@@ -157,7 +166,7 @@ export async function fetchAndStoreNews(env, store, fetchImpl = fetch) {
   const translated = [];
   for (const article of queue) {
     const before = translateErrors.length;
-    const i18n = await translateArticle(fetchImpl, article, env.TRANSLATE_EMAIL, translateErrors);
+    const i18n = await translateArticle(fetchImpl, article, env.TRANSLATE_EMAIL, translateErrors, env.AI || null);
     translated.push({ ...article, i18n, translated: translateErrors.length === before });
   }
   const leftoverWithI18n = leftover.map((a) => ({

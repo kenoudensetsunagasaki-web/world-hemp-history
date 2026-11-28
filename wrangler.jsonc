@@ -15,6 +15,9 @@
       "database_id": "c2a7d9ee-782c-4b38-8a23-0338448b4791"
     }
   ],
+  "ai": {
+    "binding": "AI"
+  },
   "triggers": {
     "crons": ["0 18 * * *", "30 18 * * *"]
   },
