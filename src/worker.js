@@ -84,7 +84,7 @@ async function piApiRequest(env, pathSuffix, options = {}, fetchImpl = fetch) {
   if (!env.PI_API_KEY) throw new Error('PI_API_KEY が設定されていません');
   const res = await fetchImpl(`${PI_PLATFORM_BASE}${pathSuffix}`, {
     ...options,
-    headers: { Authorization: `Key ${env.PI_API_KEY}`, 'Content-Type': 'application/json', ...(options.headers || {}) },
+    headers: { Authorization: `Key ${String(env.PI_API_KEY).trim()}`, 'Content-Type': 'application/json', ...(options.headers || {}) },
   });
   const text = await res.text();
   let data;
