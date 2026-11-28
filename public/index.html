@@ -798,7 +798,7 @@ document.getElementById('listingForm').addEventListener('submit', async (e) => {
         msg.textContent = t.paymentComplete;
         setTimeout(() => { overlay.classList.remove('open'); loadCompanies(); }, 1500);
       },
-      onCancel: () => { msg.textContent = t.paymentCancelled; },
+      onCancel: () => { if(!/failed/i.test(msg.textContent)) msg.textContent = t.paymentCancelled; },
       onError: (error) => { msg.style.color = 'crimson'; if(!/failed \(/.test(msg.textContent)) msg.textContent = t.paymentError; console.error(error); }
     });
   }catch(err){
