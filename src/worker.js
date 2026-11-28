@@ -1,7 +1,7 @@
 // World Hemp History — Cloudflare Workers 版バックエンド
 // 静的ファイル(public/)とAPI(/api/*)を1つのWorkerで配信する。
 import { createStore } from './store.js';
-import { fetchAndStoreNews } from './news.js';
+import { fetchAndStoreNews, isUntranslated } from './news.js';
 import { loginWithAccessToken } from './piAuth.js';
 
 const LISTING_PRICE_PI = 10;
@@ -128,7 +128,9 @@ export async function handleApi(request, env, ctx, deps = {}) {
   if (path === '/api/news' && method === 'GET') {
     const news = await store.getNews();
     // まだ一度も取得していなければ、バックグラウンドで初回取得を試みる(1 isolate につき1回)
-    if (!news.lastUpdated && env.NEWSDATA_API_KEY && !initialNewsTried && ctx && ctx.waitUntil) {
+    const stale = news.lastUpdated && Date.now() - new Date(news.lastUpdated).getTime() > 60 * 60 * 1000 &&
+      (news.articles || []).some(isUntranslated); // 翻訳できていない記事が残っていれば再試行(1時間以上空ける)
+    if ((!news.lastUpdated || stale) && env.NEWSDATA_API_KEY && !initialNewsTried && ctx && ctx.waitUntil) {
       initialNewsTried = true;
       ctx.waitUntil(fetchAndStoreNews(env, store, fetchImpl).catch((e) => console.error('[news] initial fetch failed:', e.message)));
     }
@@ -284,7 +286,7 @@ export default {
         const news = await store.getNews();
         const last = news.lastUpdated ? new Date(news.lastUpdated).getTime() : 0;
         const dueMs = parseInt(env.NEWS_FETCH_INTERVAL_DAYS || '1', 10) * 86400000;
-        if (Date.now() - last >= dueMs - 60 * 60 * 1000) {
+        if (Date.now() - last >= dueMs - 60 * 60 * 1000 || (news.articles || []).some(isUntranslated)) {
           await fetchAndStoreNews(env, store);
           console.log('[cron] news updated');
         }
