@@ -769,22 +769,37 @@ document.getElementById('listingForm').addEventListener('submit', async (e) => {
       metadata: { listingId: created.listingId }
     }, {
       onReadyForServerApproval: async (paymentId) => {
-        await fetch('/api/payments/approve', {
-          method: 'POST', headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ paymentId, listingId: created.listingId })
-        });
+        try{
+          const r = await fetch('/api/payments/approve', {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ paymentId, listingId: created.listingId })
+          });
+          if(!r.ok){
+            const d = await r.json().catch(() => ({}));
+            msg.style.color = 'crimson';
+            msg.textContent = 'Approve failed (' + r.status + '): ' + (d.error || '');
+          }
+        }catch(e){ msg.style.color = 'crimson'; msg.textContent = 'Approve failed: ' + (e && e.message ? e.message : e); }
       },
       onReadyForServerCompletion: async (paymentId, txid) => {
-        await fetch('/api/payments/complete', {
-          method: 'POST', headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ paymentId, txid, listingId: created.listingId })
-        });
+        try{
+          const r = await fetch('/api/payments/complete', {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ paymentId, txid, listingId: created.listingId })
+          });
+          if(!r.ok){
+            const d = await r.json().catch(() => ({}));
+            msg.style.color = 'crimson';
+            msg.textContent = 'Complete failed (' + r.status + '): ' + (d.error || '');
+            return;
+          }
+        }catch(e){ msg.style.color = 'crimson'; msg.textContent = 'Complete failed: ' + (e && e.message ? e.message : e); return; }
         msg.style.color = 'var(--primary-dark)';
         msg.textContent = t.paymentComplete;
         setTimeout(() => { overlay.classList.remove('open'); loadCompanies(); }, 1500);
       },
       onCancel: () => { msg.textContent = t.paymentCancelled; },
-      onError: (error) => { msg.style.color = 'crimson'; msg.textContent = t.paymentError; console.error(error); }
+      onError: (error) => { msg.style.color = 'crimson'; if(!/failed \(/.test(msg.textContent)) msg.textContent = t.paymentError; console.error(error); }
     });
   }catch(err){
     console.error(err);
