@@ -1,0 +1,25 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "world-hemp-history",
+  "main": "src/worker.js",
+  "compatibility_date": "2025-09-01",
+  "assets": {
+    "directory": "./public",
+    "binding": "ASSETS",
+    "run_worker_first": true
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "world_hemp_history",
+      "database_id": "c2a7d9ee-782c-4b38-8a23-0338448b4791"
+    }
+  ],
+  "triggers": {
+    "crons": ["0 18 * * *", "30 18 * * *"]
+  },
+  "vars": {
+    "PI_SANDBOX": "true",
+    "NEWS_FETCH_INTERVAL_DAYS": "1"
+  }
+}
