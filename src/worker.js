@@ -269,6 +269,10 @@ export default {
         return json({ error: e.message }, e.status || 500);
       }
     }
+    // Mainnet用: Piのドメイン所有確認キー(公開前提の文字列)を環境変数から返す。Testnetは public/validation-key.txt を使う。
+    if (url.pathname === '/validation-key.txt' && env.VALIDATION_KEY) {
+      return withHeaders(new Response(String(env.VALIDATION_KEY).trim(), { headers: { 'content-type': 'text/plain; charset=utf-8' } }));
+    }
     // 静的ファイル(public/)にもセキュリティヘッダーを付けて返す
     return withHeaders(await env.ASSETS.fetch(request));
   },
