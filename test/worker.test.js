@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createD1 } from './d1shim.js';
 import { handleApi } from '../src/worker.js';
-import { fetchAndStoreNews, buildTranslationSource, splitTranslation } from '../src/news.js';
+import { fetchAndStoreNews } from '../src/news.js';
 import { createStore } from '../src/store.js';
 
 const calls = [];
@@ -91,28 +91,37 @@ test('rate limit', async () => {
   assert.equal(last.status, 429);
 });
 
-test('news fetch: subrequests under 50, translation split', async () => {
+test('news fetch: subrequests under 50, separate title/desc translation, retry of untranslated', async () => {
   calls.length = 0;
   const env = mkEnv();
   const store = createStore(env.DB);
   await store.ensureSchema();
   const mk = (i) => ({ title: `Hemp news ${i}`, description: `Industrial hemp story ${i} `.repeat(40), link: `https://e.com/${i}`, source_id: 's', pubDate: `2026-11-0${(i % 9) + 1} 00:00:00`, image_url: null });
+  let fail = false;
   const f = mockFetch([
-    [/newsdata/, (u) => u.includes('page=') ? J({ status: 'success', results: [1, 2, 3, 4, 5].map((i) => mk(i + 10)), nextPage: null }) : J({ status: 'success', results: [1, 2, 3, 4, 5, 6].map(mk), nextPage: 'p2' })],
-    [/mymemory/, (u) => { const q = new URL(u).searchParams.get('q'); assert.ok(q.length <= 480); return J({ responseStatus: 200, responseData: { translatedText: 'T:' + q } }); }],
+    [/newsdata/, () => J({ status: 'success', results: [1, 2, 3, 4, 5, 6, 7].map(mk), nextPage: 'p2' })],
+    [/mymemory/, (u) => {
+      const q = new URL(u).searchParams.get('q');
+      assert.ok(q.length <= 500);
+      if (fail) return J({ responseStatus: 429, responseDetails: 'QUOTA' }, 200);
+      return J({ responseStatus: 200, responseData: { translatedText: 'T:' + q } });
+    }],
   ]);
-  const p = await fetchAndStoreNews(env, store, f);
-  assert.equal(p.articles.length, 11 > 8 ? 8 : 11);
-  assert.ok(calls.length <= 45, 'calls=' + calls.length);
-  assert.ok(p.articles[0].i18n.ja.title.startsWith('T:Hemp'));
-  assert.ok(p.articles[0].i18n.ja.description.length > 0);
-  assert.deepEqual(Object.keys(p.articles[0].i18n).sort(), ['en', 'es', 'ja', 'ko', 'zh']);
+  // 1回目: 翻訳が失敗 → 英語のまま保存され、エラーが記録される
+  fail = true;
+  let p = await fetchAndStoreNews(env, store, f);
+  assert.equal(p.articles.length, 5);
+  assert.ok(p.translateErrors.length > 0);
+  assert.ok(calls.length <= 46, 'calls=' + calls.length);
+  // 2回目: 翻訳成功 → 未翻訳の既存記事が再翻訳される
+  fail = false; calls.length = 0;
+  p = await fetchAndStoreNews(env, store, f);
+  assert.ok(calls.length <= 46, 'calls=' + calls.length);
+  const done = p.articles.filter((a) => a.translated);
+  assert.equal(done.length, 5);
+  assert.ok(done[0].i18n.ja.title.startsWith('T:Hemp'));
+  assert.ok(done[0].i18n.ja.description.length > 0 && done[0].i18n.ja.description.length <= 460);
+  assert.deepEqual(Object.keys(done[0].i18n).sort(), ['en', 'es', 'ja', 'ko', 'zh']);
   console.log('subrequests (news only):', calls.length);
 });
 
-test('buildTranslationSource/splitTranslation', () => {
-  const s = buildTranslationSource('Title', 'x '.repeat(500));
-  assert.ok(s.length <= 480);
-  assert.deepEqual(splitTranslation('見出し\n本文', true), { title: '見出し', description: '本文' });
-  assert.equal(splitTranslation('見出しのみ', true), null);
-});

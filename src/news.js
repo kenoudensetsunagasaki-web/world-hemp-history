@@ -11,13 +11,13 @@ export const QUERIES = [
   '"industrial hemp" OR hempcrete OR "hemp fiber" OR "hemp textile" OR "hemp plastic"',
   'hemp AND (farming OR farmers OR building OR construction OR processing OR fuel)',
 ];
-const MAX_PAGES_PER_QUERY = 2;
+const MAX_PAGES_PER_QUERY = 1;
 const MAX_STORED_ARTICLES = 30;
-const ARTICLES_PER_FETCH = 8;
+// 無料プランのサブリクエスト上限(50)に収めるため、1回で翻訳する記事は5件まで(5×8=40 + NewsData 2 + D1)。
+// 残りは次回以降(翌日のCronや手動更新)に回る。
+const ARTICLES_PER_FETCH = 5;
 export const TARGET_LANGS = ['ja', 'zh', 'ko', 'es'];
 const MYMEMORY_ENDPOINT = 'https://api.mymemory.translated.net/get';
-const MYMEMORY_MAX_CHARS = 480;
-const SEP = '\n';
 
 export const EXCLUDE_PATTERN = /\b(thc|marijuana|cannabis|dispensar\w*|delta-?\d|recreational|weed|psychoactive|cbd|joint|joints|rolling|smok\w*|vap\w*|pre-?rolls?|bongs?|edibles?|cagr)\b/i;
 export const REQUIRE_PATTERN = /hemp/i;
@@ -42,56 +42,52 @@ export function selectArticles(results) {
   return out;
 }
 
-// タイトル + 改行 + 概要 を MYMEMORY_MAX_CHARS 以内に収める
-export function buildTranslationSource(title, description) {
-  const t = String(title || '').slice(0, 200);
-  let d = String(description || '').replace(/\s+/g, ' ').trim();
-  const room = MYMEMORY_MAX_CHARS - t.length - SEP.length;
-  if (d.length > room) {
-    d = room > 20 ? d.slice(0, room - 1).replace(/\s+\S*$/, '') + '…' : '';
-  }
-  return d ? t + SEP + d : t;
+// MyMemory は1リクエスト500文字まで。概要は長い場合に切り詰めて翻訳する(英語原文は全文保持)。
+export function clip(text, max) {
+  const t = String(text || '').replace(/\s+/g, ' ').trim();
+  if (t.length <= max) return t;
+  return t.slice(0, max - 1).replace(/\s+\S*$/, '') + '…';
 }
 
-async function translateCombined(fetchImpl, source, lang, email) {
-  const params = new URLSearchParams({ q: source, langpair: `en|${lang}` });
+async function translateText(fetchImpl, text, lang, email) {
+  if (!text) return '';
+  const params = new URLSearchParams({ q: text, langpair: `en|${lang}` });
   if (email) params.set('de', email);
   const res = await fetchImpl(`${MYMEMORY_ENDPOINT}?${params.toString()}`);
-  if (!res.ok) throw new Error(`MyMemory API error: ${res.status}`);
+  if (!res.ok) throw new Error(`MyMemory HTTP ${res.status}`);
   const data = await res.json();
   if (data.responseStatus && Number(data.responseStatus) !== 200) {
-    throw new Error(`MyMemory translation failed: ${JSON.stringify(data.responseDetails || data)}`);
+    throw new Error(`MyMemory ${data.responseStatus}: ${String(data.responseDetails || '').slice(0, 120)}`);
   }
-  return data.responseData ? String(data.responseData.translatedText || '') : '';
+  const out = data.responseData ? String(data.responseData.translatedText || '') : '';
+  if (/^MYMEMORY WARNING/i.test(out)) throw new Error(`MyMemory warning: ${out.slice(0, 120)}`);
+  return out;
 }
 
-// 翻訳結果(タイトル\n概要)を分解する。分解できなければ全体をタイトル扱いにせず原文にフォールバック。
-export function splitTranslation(text, hasDescription) {
-  const parts = String(text || '').split(/\r?\n+/).map((s) => s.trim()).filter(Boolean);
-  if (!hasDescription) return { title: parts.join(' '), description: '' };
-  if (parts.length >= 2) return { title: parts[0], description: parts.slice(1).join(' ') };
-  return null;
-}
-
-export async function translateArticle(fetchImpl, article, email) {
+// 1記事 = 4言語 × 2リクエスト(タイトル・概要)= 8サブリクエスト。失敗した言語は英語原文で埋める。
+export async function translateArticle(fetchImpl, article, email, errors = []) {
   const i18n = { en: { title: article.title, description: article.description || '' } };
-  const source = buildTranslationSource(article.title, article.description);
-  const hasDescription = source.includes(SEP);
+  const desc = clip(article.description, 450);
   for (const lang of TARGET_LANGS) {
     try {
-      const translated = await translateCombined(fetchImpl, source, lang, email);
-      const split = splitTranslation(translated, hasDescription);
-      if (split && split.title) {
-        i18n[lang] = { title: split.title, description: split.description || (hasDescription ? '' : '') };
-      } else {
-        i18n[lang] = { title: article.title, description: article.description || '' };
-      }
+      const [title, description] = await Promise.all([
+        translateText(fetchImpl, clip(article.title, 300), lang, email),
+        translateText(fetchImpl, desc, lang, email),
+      ]);
+      i18n[lang] = { title: title || article.title, description: description || article.description || '' };
     } catch (e) {
-      console.warn(`[translate] ${lang} failed:`, e.message);
+      errors.push(`${lang}: ${e.message}`);
       i18n[lang] = { title: article.title, description: article.description || '' };
     }
   }
   return i18n;
+}
+
+// 翻訳が実際には行われていない(全言語が英語のまま)記事か
+export function isUntranslated(a) {
+  if (a && a.translated === true) return false;
+  const j = a && a.i18n && a.i18n.ja;
+  return !j || j.title === a.title;
 }
 
 export async function fetchAndStoreNews(env, store, fetchImpl = fetch) {
@@ -131,10 +127,9 @@ export async function fetchAndStoreNews(env, store, fetchImpl = fetch) {
   const knownUrls = new Set(existingArticles.map((a) => a.url));
   const knownTitles = new Set(existingArticles.map((a) => normalizeTitle(a.title)));
 
-  const newRaw = selectArticles(collected)
+  const freshRaw = selectArticles(collected)
     .filter((a) => !knownUrls.has(a.link) && !knownTitles.has(normalizeTitle(a.title)))
     .sort((a, b) => new Date(b.pubDate || 0) - new Date(a.pubDate || 0))
-    .slice(0, ARTICLES_PER_FETCH)
     .map((a) => ({
       title: a.title,
       description: a.description,
@@ -144,21 +139,33 @@ export async function fetchAndStoreNews(env, store, fetchImpl = fetch) {
       imageUrl: a.image_url || null,
     }));
 
-  if (newRaw.length === 0 && existingArticles.length === 0) {
+  const valid = (a) => REQUIRE_PATTERN.test(`${a.title} ${a.description || ''}`) &&
+                       !EXCLUDE_PATTERN.test(`${a.title} ${a.description || ''}`);
+  const keptExisting = existingArticles.filter(valid);
+  // 以前に翻訳できなかった記事は、今回あらためて翻訳を試みる(新着が先)
+  const retry = keptExisting.filter(isUntranslated).map(({ i18n, ...rest }) => rest);
+  const doneExisting = keptExisting.filter((a) => !isUntranslated(a));
+
+  const queue = [...freshRaw, ...retry].slice(0, ARTICLES_PER_FETCH);
+  const leftover = retry.filter((r) => !queue.includes(r)); // 今回は翻訳しない(英語のまま保持)
+
+  if (queue.length === 0 && existingArticles.length === 0) {
     throw new Error('条件に合う記事がありませんでした(既存のニュースはそのまま残しています)');
   }
 
-  const newArticles = [];
-  for (const article of newRaw) {
-    const i18n = await translateArticle(fetchImpl, article, env.TRANSLATE_EMAIL);
-    newArticles.push({ ...article, i18n });
+  const translateErrors = [];
+  const translated = [];
+  for (const article of queue) {
+    const before = translateErrors.length;
+    const i18n = await translateArticle(fetchImpl, article, env.TRANSLATE_EMAIL, translateErrors);
+    translated.push({ ...article, i18n, translated: translateErrors.length === before });
   }
+  const leftoverWithI18n = leftover.map((a) => ({
+    ...a,
+    i18n: Object.fromEntries(['en', ...TARGET_LANGS].map((l) => [l, { title: a.title, description: a.description || '' }])),
+  }));
 
-  const keptExisting = existingArticles.filter(
-    (a) => REQUIRE_PATTERN.test(`${a.title} ${a.description || ''}`) &&
-           !EXCLUDE_PATTERN.test(`${a.title} ${a.description || ''}`)
-  );
-  const articles = [...newArticles, ...keptExisting]
+  const articles = [...translated, ...leftoverWithI18n, ...doneExisting]
     .sort((a, b) => new Date(b.publishedAt || 0) - new Date(a.publishedAt || 0))
     .slice(0, MAX_STORED_ARTICLES);
 
@@ -168,6 +175,7 @@ export async function fetchAndStoreNews(env, store, fetchImpl = fetch) {
     lastUpdated: now.toISOString(),
     nextScheduledUpdate: new Date(now.getTime() + intervalDays * 86400000).toISOString(),
     articles,
+    translateErrors: [...new Set(translateErrors)].slice(0, 5),
   };
   await store.setNews(payload);
   return payload;
