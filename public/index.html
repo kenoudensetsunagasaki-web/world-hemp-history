@@ -583,7 +583,7 @@ function renderNews(){
         <h3>${escapeHtml(tr.title || '')}</h3>
         <p>${escapeHtml(tr.description || '')}</p>
         ${translated ? `<span class="mt-badge">${t.machineTranslated}</span>` : ''}
-        <div class="src"><span>${escapeHtml(a.source || '')}</span>${isSafeHttpUrl(a.url) ? `<a href="${escapeHtml(a.url)}" target="_blank" rel="noopener noreferrer">${t.readMore}</a>` : ''}</div>
+        <div class="src"><span>${escapeHtml(a.source || '')}</span><!-- 外部リンクは掲載審査(外部リダイレクト禁止)のため非表示 --></div>
       </div>
     </div>`;
   }).join('');
@@ -627,7 +627,7 @@ function renderCompanies(companies){
       <h3>${escapeHtml(c.name)}</h3>
       <div class="country">${escapeHtml(c.country || '')}</div>
       <p>${escapeHtml(c.description)}</p>
-      ${isSafeHttpUrl(c.website) ? `<a class="site-link" href="${escapeHtml(c.website)}" target="_blank" rel="noopener noreferrer">${t.siteLink}</a>` : ''}
+      
     </div>
   `).join('');
 }
