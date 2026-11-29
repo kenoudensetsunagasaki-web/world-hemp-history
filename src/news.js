@@ -81,20 +81,20 @@ async function translateWithLlm(ai, text, lang, notes) {
   for (const model of LLM_MODELS) {
     if (badModels.has(model)) continue;
     try {
-      const r = await ai.run(model, {
+      const body = {
         messages: [{ role: 'system', content: system }, { role: 'user', content: text }],
         max_tokens: 900,
         temperature: 0,
-        chat_template_kwargs: { enable_thinking: false },
-      });
+      };
+      if (/qwen3/.test(model)) body.chat_template_kwargs = { enable_thinking: false }; // 思考過程を出さない
+      const r = await ai.run(model, body);
       let out = llmText(r).replace(/<think>[\s\S]*?<\/think>/gi, '').trim().replace(/^["「『“]+|["」』”]+$/g, '').replace(/^(Translation|翻訳|翻译|번역)\s*[::]\s*/i, '').trim();
       if (!out) throw new Error('empty result');
       if (lang !== 'es' && !/[^\x00-\x7f]/.test(out)) throw new Error('output not translated');
       return out;
     } catch (e) {
       lastErr = new Error(`${model.split('/').pop()}: ${e.message}`);
-      if (notes) notes.fallback = lastErr.message;
-      if (/5018|not allowed|not found|No such model|5007|3040|capacity/i.test(String(e.message))) badModels.add(model);
+      if (/5018|not allowed|not found|No such model|5007|3040|capacity|8007|chat_template/i.test(String(e.message))) badModels.add(model);
     }
   }
   throw lastErr || new Error('no LLM available');
