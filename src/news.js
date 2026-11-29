@@ -49,16 +49,51 @@ export function clip(text, max) {
   return t.slice(0, max - 1).replace(/\s+\S*$/, '') + '…';
 }
 
-// Cloudflare Workers AI(env.AI)があればそれを使う。MyMemoryはCloudflare上から403になるため予備扱い。
-const AI_MODEL = '@cf/meta/m2m100-1.2b';
+// Cloudflare Workers AI(env.AI)があれば使う。MyMemoryはCloudflare上から403になるため最後の予備。
+// 品質重視: 汎用LLM(Gemma 3)で翻訳し、失敗したときだけ専用翻訳モデル(m2m100)に切り替える。
+export const TRANSLATION_VERSION = 2;
+const LLM_MODEL = '@cf/google/gemma-3-12b-it';
+const MT_MODEL = '@cf/meta/m2m100-1.2b';
+const LANG_RULES = {
+  ja: 'Japanese. Translate "hemp" as ヘンプ(産業用の麻). Use natural Japanese news style.',
+  zh: 'Simplified Chinese. Translate "hemp" as 工业大麻 (or 大麻纤维 when about fiber).',
+  ko: 'Korean. Translate "hemp" as 헴프(대마).',
+  es: 'Spanish. Translate "hemp" as cáñamo.',
+};
 
-async function translateText(fetchImpl, text, lang, email, ai) {
+function llmText(r) {
+  const v = r && (r.response ?? (r.result && r.result.response) ?? (r.choices && r.choices[0] && r.choices[0].message && r.choices[0].message.content));
+  return typeof v === 'string' ? v : '';
+}
+
+async function translateWithLlm(ai, text, lang) {
+  const system =
+    'You are a professional news translator. The text is from industrial hemp news (the hemp plant, fiber, building materials, farming, policy). ' +
+    `Translate the user's English text into ${LANG_RULES[lang]} ` +
+    'Keep proper nouns and numbers. Output ONLY the translation, with no quotes, notes, or explanations.';
+  const r = await ai.run(LLM_MODEL, {
+    messages: [{ role: 'system', content: system }, { role: 'user', content: text }],
+    max_tokens: 700,
+    temperature: 0,
+  });
+  let out = llmText(r).trim().replace(/^["「『“]+|["」』”]+$/g, '').replace(/^(Translation|翻訳|翻译|번역)\s*[::]\s*/i, '').trim();
+  if (!out) throw new Error('LLM empty result');
+  if (lang !== 'es' && !/[^\x00-\x7f]/.test(out)) throw new Error('LLM output not translated');
+  return out;
+}
+
+async function translateText(fetchImpl, text, lang, email, ai, notes) {
   if (!text) return '';
   if (ai) {
-    const r = await ai.run(AI_MODEL, { text, source_lang: 'en', target_lang: lang });
-    const out = r && r.translated_text ? String(r.translated_text) : '';
-    if (!out) throw new Error('WorkersAI empty result');
-    return out;
+    try {
+      return await translateWithLlm(ai, text, lang);
+    } catch (e) {
+      if (notes) notes.fallback = e.message;
+      const r = await ai.run(MT_MODEL, { text, source_lang: 'en', target_lang: lang });
+      const out = r && r.translated_text ? String(r.translated_text) : '';
+      if (!out) throw new Error('WorkersAI empty result');
+      return out;
+    }
   }
   const params = new URLSearchParams({ q: text, langpair: `en|${lang}` });
   if (email) params.set('de', email);
@@ -74,14 +109,14 @@ async function translateText(fetchImpl, text, lang, email, ai) {
 }
 
 // 1記事 = 4言語 × 2リクエスト(タイトル・概要)= 8サブリクエスト。失敗した言語は英語原文で埋める。
-export async function translateArticle(fetchImpl, article, email, errors = [], ai = null) {
+export async function translateArticle(fetchImpl, article, email, errors = [], ai = null, notes = null) {
   const i18n = { en: { title: article.title, description: article.description || '' } };
   const desc = clip(article.description, 450);
   for (const lang of TARGET_LANGS) {
     try {
       const [title, description] = await Promise.all([
-        translateText(fetchImpl, clip(article.title, 300), lang, email, ai),
-        translateText(fetchImpl, desc, lang, email, ai),
+        translateText(fetchImpl, clip(article.title, 300), lang, email, ai, notes),
+        translateText(fetchImpl, desc, lang, email, ai, notes),
       ]);
       i18n[lang] = { title: title || article.title, description: description || article.description || '' };
     } catch (e) {
@@ -94,7 +129,8 @@ export async function translateArticle(fetchImpl, article, email, errors = [], a
 
 // 翻訳が実際には行われていない(全言語が英語のまま)記事か
 export function isUntranslated(a) {
-  if (a && a.translated === true) return false;
+  if (a && a.translated === TRANSLATION_VERSION) return false;
+  if (a && a.translated === true) return true; // 旧版(m2m100)の低品質な翻訳は一度だけ訳し直す
   const j = a && a.i18n && a.i18n.ja;
   return !j || j.title === a.title;
 }
@@ -166,8 +202,9 @@ export async function fetchAndStoreNews(env, store, fetchImpl = fetch) {
   const translated = [];
   for (const article of queue) {
     const before = translateErrors.length;
-    const i18n = await translateArticle(fetchImpl, article, env.TRANSLATE_EMAIL, translateErrors, env.AI || null);
-    translated.push({ ...article, i18n, translated: translateErrors.length === before });
+    const notes = {};
+    const i18n = await translateArticle(fetchImpl, article, env.TRANSLATE_EMAIL, translateErrors, env.AI || null, notes);
+    translated.push({ ...article, i18n, translated: translateErrors.length === before ? TRANSLATION_VERSION : false, ...(notes.fallback ? { translateNote: notes.fallback } : {}) });
   }
   const leftoverWithI18n = leftover.map((a) => ({
     ...a,
