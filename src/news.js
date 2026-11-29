@@ -149,7 +149,8 @@ export async function translateArticle(fetchImpl, article, email, errors = [], a
 // 翻訳が実際には行われていない(全言語が英語のまま)記事か
 export function isUntranslated(a) {
   if (a && a.translated === TRANSLATION_VERSION) return false;
-  if (a && a.translated === true) return true; // 旧版(m2m100)の低品質な翻訳は一度だけ訳し直す
+  if (a && a.translated === true) return true; // 旧版(m2m100)の低品質な翻訳は訳し直す
+  if (a && typeof a.translated === 'number' && a.translated < TRANSLATION_VERSION) return true; // 簡易翻訳(フォールバック)で保存された記事は、AIが使えるようになったら訳し直す
   const j = a && a.i18n && a.i18n.ja;
   return !j || j.title === a.title;
 }
@@ -223,7 +224,7 @@ export async function fetchAndStoreNews(env, store, fetchImpl = fetch) {
     const before = translateErrors.length;
     const notes = {};
     const i18n = await translateArticle(fetchImpl, article, env.TRANSLATE_EMAIL, translateErrors, env.AI || null, notes);
-    translated.push({ ...article, i18n, translated: translateErrors.length === before ? TRANSLATION_VERSION : false, ...(notes.fallback ? { translateNote: notes.fallback } : {}) });
+    translated.push({ ...article, i18n, translated: translateErrors.length === before ? (notes.fallback ? TRANSLATION_VERSION - 1 : TRANSLATION_VERSION) : false, ...(notes.fallback ? { translateNote: notes.fallback } : {}) });
   }
   const leftoverWithI18n = leftover.map((a) => ({
     ...a,

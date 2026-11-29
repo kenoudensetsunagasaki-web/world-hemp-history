@@ -39,6 +39,7 @@ test('translateArticle falls back to m2m100 when the LLM fails', async () => {
 
 test('isUntranslated: current version done, legacy true retried, English-only retried', () => {
   assert.equal(isUntranslated({ translated: TRANSLATION_VERSION, title: 'a', i18n: { ja: { title: 'a' } } }), false);
+  assert.equal(isUntranslated({ translated: TRANSLATION_VERSION - 1, title: 'a', i18n: { ja: { title: 'あ' } } }), true);
   assert.equal(isUntranslated({ translated: true, title: 'a', i18n: { ja: { title: 'あ' } } }), true);
   assert.equal(isUntranslated({ title: 'a', i18n: { ja: { title: 'a' } } }), true);
   assert.equal(isUntranslated({ title: 'a', i18n: { ja: { title: 'あ' } } }), false);
