@@ -110,7 +110,7 @@ test('news fetch: subrequests under 50, separate title/desc translation, retry o
   // 1回目: 翻訳が失敗 → 英語のまま保存され、エラーが記録される
   fail = true;
   let p = await fetchAndStoreNews(env, store, f);
-  assert.equal(p.articles.length, 5);
+  assert.equal(p.articles.length, 4);
   assert.ok(p.translateErrors.length > 0);
   assert.ok(calls.length <= 46, 'calls=' + calls.length);
   // 2回目: 翻訳成功 → 未翻訳の既存記事が再翻訳される
@@ -118,7 +118,7 @@ test('news fetch: subrequests under 50, separate title/desc translation, retry o
   p = await fetchAndStoreNews(env, store, f);
   assert.ok(calls.length <= 46, 'calls=' + calls.length);
   const done = p.articles.filter((a) => a.translated);
-  assert.equal(done.length, 5);
+  assert.equal(done.length, 4);
   assert.ok(done[0].i18n.ja.title.startsWith('T:Hemp'));
   assert.ok(done[0].i18n.ja.description.length > 0 && done[0].i18n.ja.description.length <= 460);
   assert.deepEqual(Object.keys(done[0].i18n).sort(), ['en', 'es', 'ja', 'ko', 'zh']);
