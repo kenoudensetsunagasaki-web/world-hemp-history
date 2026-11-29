@@ -15,7 +15,7 @@ const MAX_PAGES_PER_QUERY = 1;
 const MAX_STORED_ARTICLES = 30;
 // 無料プランのサブリクエスト上限(50)に収めるため、1回で翻訳する記事は5件まで(5×8=40 + NewsData 2 + D1)。
 // 残りは次回以降(翌日のCronや手動更新)に回る。
-const ARTICLES_PER_FETCH = 5;
+const ARTICLES_PER_FETCH = 4; // モデル切替時の失敗リクエスト分の余裕を見て4件
 export const TARGET_LANGS = ['ja', 'zh', 'ko', 'es'];
 const MYMEMORY_ENDPOINT = 'https://api.mymemory.translated.net/get';
 
@@ -51,8 +51,14 @@ export function clip(text, max) {
 
 // Cloudflare Workers AI(env.AI)があれば使う。MyMemoryはCloudflare上から403になるため最後の予備。
 // 品質重視: 汎用LLM(Gemma 3)で翻訳し、失敗したときだけ専用翻訳モデル(m2m100)に切り替える。
-export const TRANSLATION_VERSION = 2;
-const LLM_MODEL = '@cf/google/gemma-3-12b-it';
+export const TRANSLATION_VERSION = 3;
+// 先頭から順に試す。アカウントで使えない/エラーのモデルは、そのisolateの間は飛ばす(サブリクエスト節約)。
+export const LLM_MODELS = [
+  '@cf/qwen/qwen3-30b-a3b-fp8',
+  '@cf/mistralai/mistral-small-3.1-24b-instruct',
+  '@cf/meta/llama-3.3-70b-instruct-fp8-fast',
+];
+const badModels = new Set();
 const MT_MODEL = '@cf/meta/m2m100-1.2b';
 const LANG_RULES = {
   ja: 'Japanese. Translate "hemp" as ヘンプ(産業用の麻). Use natural Japanese news style.',
@@ -66,33 +72,46 @@ function llmText(r) {
   return typeof v === 'string' ? v : '';
 }
 
-async function translateWithLlm(ai, text, lang) {
+async function translateWithLlm(ai, text, lang, notes) {
   const system =
     'You are a professional news translator. The text is from industrial hemp news (the hemp plant, fiber, building materials, farming, policy). ' +
     `Translate the user's English text into ${LANG_RULES[lang]} ` +
     'Keep proper nouns and numbers. Output ONLY the translation, with no quotes, notes, or explanations.';
-  const r = await ai.run(LLM_MODEL, {
-    messages: [{ role: 'system', content: system }, { role: 'user', content: text }],
-    max_tokens: 700,
-    temperature: 0,
-  });
-  let out = llmText(r).trim().replace(/^["「『“]+|["」』”]+$/g, '').replace(/^(Translation|翻訳|翻译|번역)\s*[::]\s*/i, '').trim();
-  if (!out) throw new Error('LLM empty result');
-  if (lang !== 'es' && !/[^\x00-\x7f]/.test(out)) throw new Error('LLM output not translated');
-  return out;
+  let lastErr = null;
+  for (const model of LLM_MODELS) {
+    if (badModels.has(model)) continue;
+    try {
+      const r = await ai.run(model, {
+        messages: [{ role: 'system', content: system }, { role: 'user', content: text }],
+        max_tokens: 900,
+        temperature: 0,
+        chat_template_kwargs: { enable_thinking: false },
+      });
+      let out = llmText(r).replace(/<think>[\s\S]*?<\/think>/gi, '').trim().replace(/^["「『“]+|["」』”]+$/g, '').replace(/^(Translation|翻訳|翻译|번역)\s*[::]\s*/i, '').trim();
+      if (!out) throw new Error('empty result');
+      if (lang !== 'es' && !/[^\x00-\x7f]/.test(out)) throw new Error('output not translated');
+      return out;
+    } catch (e) {
+      lastErr = new Error(`${model.split('/').pop()}: ${e.message}`);
+      if (notes) notes.fallback = lastErr.message;
+      if (/5018|not allowed|not found|No such model|5007|3040|capacity/i.test(String(e.message))) badModels.add(model);
+    }
+  }
+  throw lastErr || new Error('no LLM available');
 }
 
 async function translateText(fetchImpl, text, lang, email, ai, notes) {
   if (!text) return '';
   if (ai) {
     try {
-      return await translateWithLlm(ai, text, lang);
+      return await translateWithLlm(ai, text, lang, notes);
     } catch (e) {
-      if (notes) notes.fallback = e.message;
+      if (notes && !notes.fallback) notes.fallback = e.message;
       const r = await ai.run(MT_MODEL, { text, source_lang: 'en', target_lang: lang });
       const out = r && r.translated_text ? String(r.translated_text) : '';
       if (!out) throw new Error('WorkersAI empty result');
-      return out;
+      // 機械翻訳(m2m100)が "hemp" を誤訳する分を用語集で補正
+      return lang === 'ja' ? out.replace(/ハンパー|ハンパ|ハンプ/g, 'ヘンプ') : out;
     }
   }
   const params = new URLSearchParams({ q: text, langpair: `en|${lang}` });

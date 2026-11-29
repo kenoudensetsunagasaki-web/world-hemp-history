@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { translateArticle, isUntranslated, TRANSLATION_VERSION } from '../src/news.js';
+import { translateArticle, isUntranslated, TRANSLATION_VERSION, LLM_MODELS } from '../src/news.js';
 
 const article = { title: 'Hemp farming grows', description: 'Industrial hemp is returning.' };
 
@@ -17,7 +17,7 @@ test('translateArticle uses the LLM and tells it how to translate hemp', async (
   const i18n = await translateArticle(fetch, article, null, errors, ai, notes);
   assert.equal(errors.length, 0);
   assert.equal(i18n.ja.title, '麻の栽培が拡大');
-  assert.ok(calls.every((c) => /gemma/.test(c.model)));
+  assert.ok(calls.every((c) => c.model === LLM_MODELS[0]));
   assert.match(calls.find((c) => c.input.messages[0].content.includes('Japanese')).input.messages[0].content, /ヘンプ/);
   assert.equal(notes.fallback, undefined);
 });
@@ -25,7 +25,7 @@ test('translateArticle uses the LLM and tells it how to translate hemp', async (
 test('translateArticle falls back to m2m100 when the LLM fails', async () => {
   const ai = {
     async run(model) {
-      if (/gemma/.test(model)) throw new Error('model unavailable');
+      if (LLM_MODELS.includes(model)) throw new Error('model unavailable');
       return { translated_text: '翻訳' };
     },
   };
