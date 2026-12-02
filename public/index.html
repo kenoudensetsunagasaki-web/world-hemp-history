@@ -538,7 +538,8 @@ async function piAuthenticate(){
   }
 }
 function onIncompletePaymentFound(payment){ console.log('未完了の支払いを検出:', payment); }
-initPi().then(() => { if(piReady) piAuthenticate(); });
+// 自動ログインはしない。ヘッダーの「Piでサインイン」ボタンを押したとき(または掲載申込の送信時)にだけ認証する。
+initPi();
 document.getElementById('piSignIn').addEventListener('click', async () => {
   if(!piReady) await initPi();
   await piAuthenticate();
