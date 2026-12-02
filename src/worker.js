@@ -14,10 +14,10 @@ const CATEGORIES = [
   { id: 'food', label: '食品(種子・オイル・プロテイン)' },
   { id: 'construction', label: '建材(ヘンプクリート等)' },
   { id: 'cosmetics', label: '化粧品・スキンケア' },
-  { id: 'cbd_wellness', label: 'CBD・ウェルネス製品' },
+  { id: 'wellness', label: 'ヘンプシード由来のウェルネス製品' },
   { id: 'bioplastic', label: 'バイオプラスチック・工業素材' },
 ];
-const MAX_LEN = { name: 120, country: 80, description: 1000, website: 300, logoUrl: 300, contactEmail: 200 };
+const MAX_LEN = { name: 120, country: 80, description: 1000 };
 const tooLong = (v, k) => typeof v === 'string' && v.length > MAX_LEN[k];
 
 function isSafeUrl(url) {
@@ -164,15 +164,13 @@ export async function handleApi(request, env, ctx, deps = {}) {
 
   if (path === '/api/companies' && method === 'POST') {
     await limit(store, request, 'listing', 8, 15 * 60 * 1000, '掲載申込みが多すぎます。しばらくしてから再度お試しください。');
-    const { name, category, country, description, website, logoUrl, contactEmail } = await readBody(request);
+    // 個人情報の収集を最小限にするため、メール・ウェブサイトURL・ロゴ画像URLは受け付けない
+    const { name, category, country, description } = await readBody(request);
     if (!name || !category || !description) throw new HttpError(400, 'name, category, description は必須です');
     if (!CATEGORIES.find((c) => c.id === category)) throw new HttpError(400, '不正なカテゴリーです');
-    if (tooLong(name, 'name') || tooLong(country, 'country') || tooLong(description, 'description') ||
-        tooLong(website, 'website') || tooLong(logoUrl, 'logoUrl') || tooLong(contactEmail, 'contactEmail')) {
+    if (tooLong(name, 'name') || tooLong(country, 'country') || tooLong(description, 'description')) {
       throw new HttpError(400, '入力内容が長すぎます');
     }
-    if (!isSafeUrl(website)) throw new HttpError(400, 'ウェブサイトURLはhttp(s)形式で入力してください');
-    if (!isSafeUrl(logoUrl)) throw new HttpError(400, 'ロゴ画像URLはhttp(s)形式で入力してください');
     const session = await store.getSession(request.headers.get('x-pi-session'));
     if (!session) throw new HttpError(401, 'Piでのサインインが必要です。サインインしてからもう一度お試しください。');
 
@@ -181,9 +179,9 @@ export async function handleApi(request, env, ctx, deps = {}) {
       name, category,
       country: country || '',
       description,
-      website: website || '',
-      logoUrl: logoUrl || '',
-      contactEmail: contactEmail || '',
+      website: '',
+      logoUrl: '',
+      contactEmail: '',
       status: 'pending_payment',
       priceP: LISTING_PRICE_PI,
       createdAt: new Date().toISOString(),
